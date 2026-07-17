@@ -1,0 +1,11 @@
+{
+  "name": "tank-multiplayer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Tank Battle — local co-op, online multiplayer WIP",
+  "scripts": {
+    "client": "npx --yes serve client -p 5173",
+    "start": "npm run client"
+  }
+}

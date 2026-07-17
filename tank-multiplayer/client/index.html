@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>坦克大战 · Tank Battle (Local Co-op)</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="wrap">
+  <div id="gameArea">
+    <canvas id="game" width="640" height="640"></canvas>
+    <div id="msg"></div>
+    <div id="overlay">
+      <h1>坦克大战</h1>
+      <p class="sub">TANK BATTLE · LOCAL CO-OP</p>
+      <p>消灭所有敌方坦克，保卫基地（鹰徽）</p>
+      <p>收集道具增强火力 · 本地 1–2 人合作</p>
+      <label class="mode-label">人数
+        <select id="playerCount">
+          <option value="1">1 人 (WASD / 方向键)</option>
+          <option value="2">2 人本地合作</option>
+        </select>
+      </label>
+      <button class="btn" id="startBtn">开 始 游 戏</button>
+      <p style="margin-top:16px; font-size:12px; color:#6a7a95; line-height:1.6;">
+        P1: <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动 · <kbd>J</kbd>/<kbd>空格</kbd> 射击<br>
+        P2: <kbd>↑↓←→</kbd> 移动 · <kbd>Enter</kbd> 射击<br>
+        <kbd>P</kbd> 暂停 · <kbd>M</kbd> 静音
+      </p>
+    </div>
+  </div>
+  <div id="sidebar">
+    <div class="panel">
+      <h3>战况</h3>
+      <div class="stat"><span>关卡</span><b id="sLevel">1</b></div>
+      <div class="stat"><span>得分</span><b id="sScore">0</b></div>
+      <div class="stat"><span>剩余敌人</span><b id="sEnemy">0</b></div>
+      <div class="stat"><span>玩家数</span><b id="sPlayers">1</b></div>
+      <div class="stat"><span>地图种子</span><b id="sSeed">-</b></div>
+    </div>
+    <div class="panel">
+      <h3>生命</h3>
+      <div id="lives"></div>
+      <div class="stat" style="margin-top:8px;"><span>火力</span><b id="sPower">★</b></div>
+      <div class="stat"><span>护盾</span><b id="sShield">-</b></div>
+    </div>
+    <div class="panel">
+      <h3>操作</h3>
+      <div id="controls">
+        <b style="color:#ffd86b">P1</b> <kbd>WASD</kbd> + <kbd>J</kbd><br>
+        <b style="color:#6dd47e">P2</b> <kbd>方向键</kbd> + <kbd>Enter</kbd><br>
+        <kbd>P</kbd> 暂停 · <kbd>M</kbd> 静音
+      </div>
+    </div>
+  </div>
+</div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
