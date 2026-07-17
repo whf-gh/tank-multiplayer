@@ -8,8 +8,17 @@ import {
   togglePause,
 } from './game.js';
 import { render } from './render.js';
-import { initInput, onAction } from './input.js';
+import {
+  initInput,
+  onAction,
+  setRemoteInput,
+  getLocalHumanInput,
+  clearAllRemoteInputs,
+  setOnlineLocalId,
+} from './input.js';
 import { ensureAudio, toggleMute } from './audio.js';
+import { NetClient } from './net.js';
+import { buildSnapshot, applySnapshot } from './snapshot.js';
 
 const CVS = document.getElementById('game');
 const CTX = CVS.getContext('2d');
@@ -17,16 +26,26 @@ CVS.width = W;
 CVS.height = H;
 
 const overlay = document.getElementById('overlay');
-const startBtn = document.getElementById('startBtn');
-const playerCountSelect = document.getElementById('playerCount');
+
+/** @type {NetClient|null} */
+let net = null;
+/** @type {any} */
+let lobbyRoom = null;
+let myReady = false;
+let lastStateSend = 0;
+let lastInputSend = 0;
+let gameOverShown = false;
+
+function el(id) {
+  return document.getElementById(id);
+}
 
 function updateUI() {
-  const el = (id) => document.getElementById(id);
   if (!el('sLevel')) return;
   el('sLevel').textContent = String(game.level + 1);
   el('sScore').textContent = String(game.score);
   el('sEnemy').textContent = String(
-    game.enemyQueue.length + game.enemies.filter((e) => e.alive).length
+    (game.enemyQueue?.length || 0) + game.enemies.filter((e) => e.alive).length
   );
 
   const lives = el('lives');
@@ -37,29 +56,30 @@ function updateUI() {
     lives.appendChild(d);
   }
 
-  // Power / shield: show primary local player (p1), note p2 in multi
-  const p1 = game.players.get('p1');
-  const p2 = game.players.get('p2');
-  const maxPower = Math.max(1, ...[...game.players.values()].map((p) => p.power || 1));
+  const powers = [...game.players.values()].map((p) => p.power || 1);
+  const maxPower = powers.length ? Math.max(1, ...powers) : 1;
   el('sPower').textContent = '★'.repeat(maxPower);
 
   let shieldText = '-';
-  if (p1 && p1.shield > 0) shieldText = `P1 ${Math.ceil(p1.shield / 60)}s`;
-  if (p2 && p2.shield > 0) {
-    shieldText =
-      shieldText === '-'
-        ? `P2 ${Math.ceil(p2.shield / 60)}s`
-        : `${shieldText} · P2 ${Math.ceil(p2.shield / 60)}s`;
+  for (const p of game.players.values()) {
+    if (p.shield > 0) {
+      const bit = `${p.id} ${Math.ceil(p.shield / 60)}s`;
+      shieldText = shieldText === '-' ? bit : `${shieldText} · ${bit}`;
+    }
   }
   el('sShield').textContent = shieldText;
 
-  const playersEl = el('sPlayers');
-  if (playersEl) {
-    playersEl.textContent = String(game.localPlayerCount);
+  if (el('sPlayers')) el('sPlayers').textContent = String(game.players.size || game.localPlayerCount);
+  if (el('sSeed')) el('sSeed').textContent = game.mapSeed ? String(game.mapSeed) : '-';
+  if (el('sRole')) {
+    const role =
+      game.netRole === 'online-host'
+        ? '主机'
+        : game.netRole === 'online-guest'
+          ? '客户端'
+          : '本地';
+    el('sRole').textContent = role;
   }
-
-  const seedEl = el('sSeed');
-  if (seedEl) seedEl.textContent = game.mapSeed ? String(game.mapSeed) : '-';
 }
 
 function showMenu(html) {
@@ -68,12 +88,29 @@ function showMenu(html) {
   bindMenuButtons();
 }
 
+function hideOverlay() {
+  overlay.classList.add('hidden');
+}
+
 function defaultMenu() {
   showMenu(`
     <h1>坦克大战</h1>
-    <p class="sub">TANK BATTLE · LOCAL CO-OP</p>
-    <p>消灭所有敌方坦克，保卫基地（鹰徽）</p>
-    <p>收集道具增强火力 · 本地 1–2 人合作</p>
+    <p class="sub">TANK BATTLE</p>
+    <p>消灭敌方坦克，保卫基地 · 支持本地 / 联机合作</p>
+    <div class="menu-actions">
+      <button class="btn" id="btnLocal">本地游戏</button>
+      <button class="btn btn-alt" id="btnOnline">联机房间</button>
+    </div>
+    <p class="hint">
+      本地: 1–2 人同键盘 · 联机: 房号邀请好友（主机权威同步）
+    </p>
+  `);
+}
+
+function localMenu() {
+  showMenu(`
+    <h1>本地游戏</h1>
+    <p class="sub">LOCAL CO-OP</p>
     <label class="mode-label">人数
       <select id="playerCount">
         <option value="1">1 人 (WASD / 方向键)</option>
@@ -81,66 +118,289 @@ function defaultMenu() {
       </select>
     </label>
     <button class="btn" id="startBtn">开 始 游 戏</button>
-    <p style="margin-top:16px; font-size:12px; color:#6a7a95; line-height:1.6;">
-      P1: <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动 · <kbd>J</kbd>/<kbd>空格</kbd> 射击<br>
-      P2: <kbd>↑↓←→</kbd> 移动 · <kbd>Enter</kbd> 射击<br>
+    <button class="btn btn-ghost" id="btnBack">返回</button>
+    <p class="hint">
+      P1: <kbd>WASD</kbd> + <kbd>J</kbd> · P2: <kbd>方向键</kbd> + <kbd>Enter</kbd><br>
       <kbd>P</kbd> 暂停 · <kbd>M</kbd> 静音
     </p>
   `);
 }
 
-function bindMenuButtons() {
-  const btn = document.getElementById('startBtn');
-  if (btn) {
-    btn.addEventListener('click', () => {
-      ensureAudio();
-      const sel = document.getElementById('playerCount');
-      const count = sel ? parseInt(sel.value, 10) : 1;
-      startGame({ playerCount: count });
-      overlay.classList.add('hidden');
-    });
-  }
+function onlineMenu(status = '') {
+  showMenu(`
+    <h1>联机房间</h1>
+    <p class="sub">ONLINE LOBBY</p>
+    <label class="mode-label">昵称
+      <input id="playerName" class="text-input" maxlength="16" value="Player" placeholder="昵称" />
+    </label>
+    <label class="mode-label">房间号（加入时填写）
+      <input id="roomCode" class="text-input" maxlength="6" placeholder="例如 AB12" style="text-transform:uppercase" />
+    </label>
+    <div class="menu-actions row">
+      <button class="btn" id="btnCreate">创建房间</button>
+      <button class="btn btn-alt" id="btnJoin">加入房间</button>
+    </div>
+    <button class="btn btn-ghost" id="btnBack">返回</button>
+    <p class="status-line" id="netStatus">${status || '将连接当前服务器 WebSocket'}</p>
+  `);
 }
 
-function onGameOver() {
+function lobbyView(room) {
+  lobbyRoom = room;
+  const me = room.players.find((p) => p.id === net?.clientId);
+  const isHost = me?.isHost;
+  const list = room.players
+    .map(
+      (p) =>
+        `<li class="${p.isHost ? 'host' : ''}">${escapeHtml(p.name)}
+          <span>${p.playerId}${p.ready ? ' · 已准备' : ''}${p.isHost ? ' · 房主' : ''}</span></li>`
+    )
+    .join('');
+
+  showMenu(`
+    <h1>房间 ${room.code}</h1>
+    <p class="sub">分享房间号给好友</p>
+    <ul class="player-list">${list}</ul>
+    <p class="status-line">阶段: ${room.phase} · 种子: ${room.mapSeed}</p>
+    <div class="menu-actions row">
+      <button class="btn" id="btnReady">${myReady ? '取消准备' : '准备'}</button>
+      ${
+        isHost
+          ? `<button class="btn btn-alt" id="btnStart">开始游戏</button>
+             <button class="btn btn-ghost" id="btnForceStart" title="无需全员准备">强制开始</button>`
+          : ''
+      }
+    </div>
+    <button class="btn btn-ghost" id="btnLeaveLobby">离开房间</button>
+    <p class="hint">全员准备后由房主开始 · 操作: <kbd>WASD</kbd>/<kbd>方向键</kbd> + <kbd>J</kbd>/<kbd>空格</kbd></p>
+  `);
+}
+
+function escapeHtml(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function gameOverMenu(extra = '') {
+  gameOverShown = true;
   showMenu(`
     <h1>GAME OVER</h1>
     <p class="sub">最终得分: ${game.score}</p>
     <p>到达关卡 ${game.level + 1} · 消灭敌人 ${game.enemiesKilled}</p>
-    <p style="font-size:12px;color:#6a7a95;">地图种子: ${game.mapSeed}</p>
-    <label class="mode-label">人数
-      <select id="playerCount">
-        <option value="1" ${game.localPlayerCount === 1 ? 'selected' : ''}>1 人</option>
-        <option value="2" ${game.localPlayerCount === 2 ? 'selected' : ''}>2 人本地合作</option>
-      </select>
-    </label>
-    <button class="btn" id="startBtn">再来一次</button>
+    <p class="hint">地图种子: ${game.mapSeed}${extra}</p>
+    <div class="menu-actions">
+      <button class="btn" id="btnMenu">返回主菜单</button>
+    </div>
   `);
+  resetNetPlay();
+}
+
+function resetNetPlay() {
+  game.netRole = 'local';
+  game.onlinePlayerIds = null;
+  game.localPlayerId = null;
+  setOnlineLocalId(null);
+  clearAllRemoteInputs();
+  myReady = false;
+  lobbyRoom = null;
+}
+
+async function ensureNet() {
+  if (net?.connected) return net;
+  net = new NetClient();
+  await net.connect(NetClient.defaultUrl(), {
+    onWelcome: () => {},
+    onRoom: (msg) => {
+      lobbyRoom = msg;
+      if (game.netRole === 'local' || game.state === 'menu' || game.state === 'gameover' || overlay && !overlay.classList.contains('hidden')) {
+        // only refresh lobby UI when not mid-play render
+        if (game.state !== 'playing' && game.state !== 'ending') {
+          lobbyView(msg);
+        }
+      }
+    },
+    onStart: (msg) => onMatchStart(msg),
+    onPeerInput: (msg) => {
+      if (game.netRole !== 'online-host') return;
+      if (msg.playerId) setRemoteInput(msg.playerId, msg.input || {});
+    },
+    onState: (msg) => {
+      if (game.netRole !== 'online-guest') return;
+      applySnapshot(msg.snapshot, game.localPlayerId);
+      updateUI();
+      if (msg.snapshot?.state === 'gameover' && !gameOverShown) {
+        gameOverMenu(' · 联机');
+      }
+    },
+    onEnded: (msg) => {
+      if (gameOverShown) return;
+      if (msg.reason === 'gameover') {
+        gameOverMenu(' · 联机');
+      } else {
+        showMenu(`
+          <h1>对局结束</h1>
+          <p class="sub">${escapeHtml(msg.message || msg.reason || '')}</p>
+          <button class="btn" id="btnMenu">返回主菜单</button>
+        `);
+        resetNetPlay();
+      }
+    },
+    onError: (msg) => {
+      const st = el('netStatus');
+      if (st) st.textContent = msg.message || '错误';
+      else alert(msg.message || '错误');
+    },
+    onClose: () => {
+      if (game.netRole === 'online-host' || game.netRole === 'online-guest') {
+        if (!gameOverShown && game.state === 'playing') {
+          showMenu(`
+            <h1>连接断开</h1>
+            <p class="sub">与服务器的连接已关闭</p>
+            <button class="btn" id="btnMenu">返回主菜单</button>
+          `);
+          resetNetPlay();
+          game.state = 'menu';
+        }
+      }
+    },
+  });
+  return net;
+}
+
+function onMatchStart(msg) {
+  ensureAudio();
+  gameOverShown = false;
+  const isHost = msg.hostId === net?.clientId;
+  const me = (msg.roster || []).find((r) => r.clientId === net?.clientId);
+  const localPlayerId = me?.playerId || msg.playerIds?.[0] || 'p1';
+
+  startGame({
+    mapSeed: msg.mapSeed,
+    playerIds: msg.playerIds,
+    localPlayerId,
+    netRole: isHost ? 'online-host' : 'online-guest',
+  });
+
+  hideOverlay();
+  lastStateSend = 0;
+  lastInputSend = 0;
+}
+
+function bindMenuButtons() {
+  el('btnLocal')?.addEventListener('click', () => localMenu());
+  el('btnOnline')?.addEventListener('click', () => onlineMenu());
+  el('btnBack')?.addEventListener('click', () => defaultMenu());
+  el('btnMenu')?.addEventListener('click', () => {
+    resetNetPlay();
+    game.state = 'menu';
+    defaultMenu();
+  });
+
+  el('startBtn')?.addEventListener('click', () => {
+    ensureAudio();
+    resetNetPlay();
+    const count = parseInt(el('playerCount')?.value || '1', 10);
+    gameOverShown = false;
+    startGame({ playerCount: count, netRole: 'local' });
+    hideOverlay();
+  });
+
+  el('btnCreate')?.addEventListener('click', async () => {
+    try {
+      const name = el('playerName')?.value?.trim() || 'Player';
+      const st = el('netStatus');
+      if (st) st.textContent = '连接中…';
+      await ensureNet();
+      net.hello(name);
+      net.create(name);
+      myReady = false;
+      if (st) st.textContent = '已创建，等待房间信息…';
+    } catch (e) {
+      onlineMenu('连接失败：请用 npm start 启动服务器后访问');
+    }
+  });
+
+  el('btnJoin')?.addEventListener('click', async () => {
+    try {
+      const name = el('playerName')?.value?.trim() || 'Player';
+      const code = el('roomCode')?.value?.trim();
+      if (!code) {
+        onlineMenu('请填写房间号');
+        return;
+      }
+      const st = el('netStatus');
+      if (st) st.textContent = '连接中…';
+      await ensureNet();
+      net.hello(name);
+      net.join(code, name);
+      myReady = false;
+    } catch (e) {
+      onlineMenu('连接失败：请用 npm start 启动服务器后访问');
+    }
+  });
+
+  el('btnReady')?.addEventListener('click', () => {
+    myReady = !myReady;
+    net?.setReady(myReady);
+  });
+
+  el('btnStart')?.addEventListener('click', () => net?.start(false));
+  el('btnForceStart')?.addEventListener('click', () => net?.start(true));
+
+  el('btnLeaveLobby')?.addEventListener('click', () => {
+    net?.leave();
+    resetNetPlay();
+    defaultMenu();
+  });
+}
+
+function onGameOver() {
+  if (gameOverShown) return;
+  if (game.netRole === 'online-host' && net?.connected) {
+    net.sendState(buildSnapshot());
+  }
+  gameOverMenu(game.netRole === 'local' ? '' : ' · 联机');
 }
 
 setGameCallbacks({ onGameOver, onUI: updateUI });
 initInput();
 onAction((action) => {
-  if (action === 'togglePause') togglePause();
+  if (action === 'togglePause' && game.netRole === 'local') togglePause();
   if (action === 'toggleMute') toggleMute();
 });
 
-// Initial menu may already be in HTML; rebind
-if (startBtn) {
-  startBtn.addEventListener('click', () => {
-    ensureAudio();
-    const sel = document.getElementById('playerCount');
-    const count = sel ? parseInt(sel.value, 10) : 1;
-    startGame({ playerCount: count });
-    overlay.classList.add('hidden');
-  });
-}
+// Initial menu
+defaultMenu();
 
 const runSim = createTicker(fixedUpdate);
+const STATE_HZ = 20;
+const INPUT_HZ = 30;
 
 function loop(now) {
   try {
-    runSim(now);
+    if (game.netRole === 'online-guest') {
+      // Guest: send inputs, no local sim
+      if (game.state === 'playing' || game.state === 'ending') {
+        if (now - lastInputSend > 1000 / INPUT_HZ) {
+          lastInputSend = now;
+          net?.sendInput(getLocalHumanInput());
+        }
+      }
+    } else if (game.netRole === 'online-host') {
+      runSim(now);
+      if ((game.state === 'playing' || game.state === 'ending') && net?.connected) {
+        if (now - lastStateSend > 1000 / STATE_HZ) {
+          lastStateSend = now;
+          net.sendState(buildSnapshot());
+        }
+      }
+    } else {
+      // local
+      runSim(now);
+    }
     render(CTX);
   } catch (e) {
     console.error('Loop error:', e);

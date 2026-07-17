@@ -7,7 +7,7 @@ import { PLAYER_SPAWNS, ENEMY_SPAWNS, TICK_MS } from './constants.js';
 import { generateRandomMap } from './map.js';
 import { randomSeed } from './rng.js';
 import { Tank } from './entities.js';
-import { resolveInput, setSplitControls } from './input.js';
+import { resolveInput, setSplitControls, setOnlineLocalId, clearAllRemoteInputs } from './input.js';
 import { sfx } from './audio.js';
 import { showMsg } from './utils.js';
 
@@ -64,6 +64,12 @@ export function createGameState() {
     pendingRespawns: [],
     levelClearAt: null,
     gameOverAt: null,
+    /** @type {string[]|null} online slot ids e.g. ['p1','p2'] */
+    onlinePlayerIds: null,
+    /** @type {string|null} this client's tank id in online mode */
+    localPlayerId: null,
+    /** local | online-host | online-guest */
+    netRole: 'local',
   };
 }
 
@@ -81,12 +87,32 @@ export function setGameCallbacks({ onGameOver: go, onUI: ui } = {}) {
 
 /**
  * Start a new run.
- * @param {{ playerCount?: number, mapSeed?: number }} opts
+ * @param {{
+ *   playerCount?: number,
+ *   mapSeed?: number,
+ *   playerIds?: string[],
+ *   localPlayerId?: string,
+ *   netRole?: 'local'|'online-host'|'online-guest'
+ * }} opts
  */
 export function startGame(opts = {}) {
-  const playerCount = Math.min(4, Math.max(1, opts.playerCount ?? game.localPlayerCount ?? 1));
+  game.netRole = opts.netRole || 'local';
+  game.onlinePlayerIds = opts.playerIds || null;
+  game.localPlayerId = opts.localPlayerId || null;
+
+  const playerCount = game.onlinePlayerIds
+    ? game.onlinePlayerIds.length
+    : Math.min(4, Math.max(1, opts.playerCount ?? game.localPlayerCount ?? 1));
   game.localPlayerCount = playerCount;
-  setSplitControls(playerCount >= 2);
+
+  if (game.netRole === 'local') {
+    setOnlineLocalId(null);
+    setSplitControls(playerCount >= 2);
+  } else {
+    setSplitControls(false);
+    setOnlineLocalId(game.localPlayerId);
+  }
+  clearAllRemoteInputs();
 
   game.level = 0;
   game.score = 0;
@@ -137,10 +163,15 @@ export function loadLevel() {
 
 function spawnPlayers() {
   game.players.clear();
-  const n = game.localPlayerCount;
-  for (let i = 0; i < n; i++) {
-    const spawn = PLAYER_SPAWNS[i];
-    const id = `p${i + 1}`;
+  const ids =
+    game.onlinePlayerIds && game.onlinePlayerIds.length
+      ? game.onlinePlayerIds
+      : Array.from({ length: game.localPlayerCount }, (_, i) => `p${i + 1}`);
+
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    const idx = Math.max(0, parseInt(String(id).replace('p', ''), 10) - 1);
+    const spawn = PLAYER_SPAWNS[idx] || PLAYER_SPAWNS[i] || PLAYER_SPAWNS[0];
     const tank = new Tank({
       gx: spawn.gx,
       gy: spawn.gy,
@@ -152,7 +183,10 @@ function spawnPlayers() {
     });
     tank.shield = 180;
     tank.lives = game.lives;
-    tank.local = true;
+    tank.local =
+      game.netRole === 'local'
+        ? true
+        : id === game.localPlayerId;
     game.players.set(id, tank);
   }
   game.power = 1;
@@ -179,7 +213,8 @@ export function respawnPlayer(playerId) {
   });
   tank.shield = 180;
   tank.applyPower(power);
-  tank.local = true;
+  tank.local =
+    game.netRole === 'local' ? true : playerId === game.localPlayerId;
   game.players.set(playerId, tank);
 }
 

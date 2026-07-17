@@ -1,74 +1,66 @@
-# Tank Battle — Multiplayer (in progress)
+# Tank Battle — Multiplayer
 
-Refactor of the single-file `tank.html` toward online multiplayer.
+Battle City–style tank game with **local co-op** and **online rooms** (Phase 2: host-authoritative).
 
 ## Status
 
 | Phase | Description | Status |
 |-------|-------------|--------|
-| **0** | Modular client, `players` Map, input objects, seeded maps, fixed tick | **Done** |
+| **0** | Modular client, players Map, seeded maps, fixed tick | **Done** |
 | **1** | Local 2-player co-op | **Done** |
-| **2** | WebSocket room server + lobby | Next |
-| **3** | Authoritative sync | Planned |
-| **4** | Deploy (Pages + Fly/Render) | Planned |
+| **2** | WebSocket lobby + online co-op (host sims, guests receive state) | **Done** |
+| **3** | Full server-authoritative simulation | Next |
+| **4–5** | UX polish + free-host deploy | Planned |
 
-## Run locally
+See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for the full plan.
 
-ES modules need a static server (not `file://`):
-
-```bash
-cd tank-multiplayer/client
-npx --yes serve -p 5173
-```
-
-Or:
+## Run
 
 ```bash
-cd tank-multiplayer/client
-python -m http.server 5173
+cd tank-multiplayer
+npm install
+npm start
 ```
 
-Open http://localhost:5173
+Open **http://localhost:8080** (serves the client and WebSocket on the same port).
+
+### Local play
+
+1. **本地游戏** → 1 or 2 players on one keyboard  
+2. P1: `WASD` + `J` / Space · P2: arrows + Enter  
+
+### Online play
+
+1. **联机房间** → enter a nickname  
+2. Host: **创建房间** → share the 4-character code  
+3. Friend: enter code → **加入房间**  
+4. Everyone **准备** → host **开始游戏** (or **强制开始**)  
+5. Each player uses `WASD` / arrows + fire on their own machine  
+
+## Architecture (Phase 2)
+
+```
+Browser (host)  ──input + state snapshots──►  Node server  ──state──► Browser (guest)
+Browser (guest) ──input───────────────────►  (relay only)  ──peer_input──► host
+```
+
+- `server/src/` — HTTP static + `ws` lobby / relay  
+- `client/js/net.js` — WebSocket client  
+- `client/js/snapshot.js` — serialize / apply world state  
+- `client/js/game.js` — `fixedUpdate()` (runs on host in online mode)
+
+## Scripts
+
+| Command | What it does |
+|---------|----------------|
+| `npm start` | Game server + static client on port **8080** |
+| `npm run client` | Static-only client (no online) on 5173 |
 
 ## Controls
 
-| Player | Move | Fire |
-|--------|------|------|
-| P1 (gold) | WASD | J / Space |
-| P2 (green) | Arrow keys | Enter |
+| Mode | Move | Fire |
+|------|------|------|
+| Online / solo | WASD or arrows | J / Space / Enter |
+| Local P2 | Arrows | Enter |
 
-- **P** pause · **M** mute
-
-## Architecture (client)
-
-```
-client/
-  index.html
-  css/style.css
-  js/
-    constants.js   # grid, tile types, spawns
-    rng.js         # seeded PRNG (deterministic maps)
-    map.js         # generateRandomMap(seed)
-    audio.js
-    input.js       # keys → per-player InputState
-    entities.js    # Tank, Bullet, particles, powerups
-    game.js        # fixedUpdate(), players Map, room-ready state
-    render.js
-    main.js        # loop: fixed tick + render
-```
-
-### Multiplayer-ready pieces
-
-- **`game.players: Map<id, Tank>`** instead of single `player`
-- **`resolveInput(playerId)`** — local keys or future remote injection via `setRemoteInput`
-- **`generateRandomMap(seed)`** — same seed → same map
-- **`fixedUpdate()`** at 60 Hz — can move to Node server later
-- **No friendly fire** in co-op
-
-## Next steps (Phase 2)
-
-1. `server/` with `ws` + room codes  
-2. Client `net.js` sends inputs, receives state snapshots  
-3. Run simulation only on server  
-
-See the multiplayer plan discussed in chat for hosting (Fly.io / Render + Cloudflare Pages).
+- **P** pause (local only) · **M** mute

@@ -29,6 +29,13 @@ const BINDINGS = {
 // When two local players, P1 = WASD+J, P2 = arrows+Enter
 let splitControls = false;
 
+/**
+ * Online mode: only this player id reads the local keyboard (full WASD/arrows).
+ * Other ids use remote injection on the host.
+ * @type {string|null}
+ */
+let onlineLocalId = null;
+
 /** @type {Set<(action: string) => void>} */
 const actionListeners = new Set();
 
@@ -40,6 +47,14 @@ export function isSplitControls() {
   return splitControls;
 }
 
+export function setOnlineLocalId(id) {
+  onlineLocalId = id || null;
+}
+
+export function getOnlineLocalId() {
+  return onlineLocalId;
+}
+
 function emptyInput() {
   return { up: false, down: false, left: false, right: false, fire: false };
 }
@@ -48,12 +63,29 @@ function anyDown(list) {
   return list.some((k) => keys[k]);
 }
 
+/** Full keyboard bindings for a single human (online or solo). */
+export function getLocalHumanInput() {
+  const out = emptyInput();
+  out.up = anyDown(['w', 'arrowup']);
+  out.down = anyDown(['s', 'arrowdown']);
+  out.left = anyDown(['a', 'arrowleft']);
+  out.right = anyDown(['d', 'arrowright']);
+  out.fire = anyDown([' ', 'j', 'enter']);
+  return out;
+}
+
 /**
  * Build input snapshot for a player id ('p1', 'p2', ...).
  * @param {string} playerId
  * @returns {InputState}
  */
 export function getInput(playerId) {
+  // Online: only local assigned tank uses keyboard
+  if (onlineLocalId) {
+    if (playerId !== onlineLocalId) return emptyInput();
+    return getLocalHumanInput();
+  }
+
   const out = emptyInput();
   if (playerId === 'p1') {
     if (splitControls) {
@@ -79,7 +111,6 @@ export function getInput(playerId) {
     out.fire = anyDown(['enter', '/']);
     return out;
   }
-  // Future remote players: return empty; network will inject via setRemoteInput
   return out;
 }
 
@@ -99,14 +130,25 @@ export function clearRemoteInput(playerId) {
 }
 
 /**
- * Resolve input: remote overrides local if present.
+ * Resolve input: remote overrides when set (host injects peer inputs).
+ * Online local player always uses keyboard for own id.
  * @param {string} playerId
  * @param {boolean} isLocal
  */
 export function resolveInput(playerId, isLocal = true) {
-  if (remoteInputs.has(playerId)) return getRemoteInput(playerId);
-  if (isLocal) return getInput(playerId);
+  // Host: peer tanks driven by last remote packet
+  if (onlineLocalId && playerId !== onlineLocalId && remoteInputs.has(playerId)) {
+    return getRemoteInput(playerId);
+  }
+  if (remoteInputs.has(playerId) && !(onlineLocalId && playerId === onlineLocalId)) {
+    return getRemoteInput(playerId);
+  }
+  if (isLocal || (onlineLocalId && playerId === onlineLocalId)) return getInput(playerId);
   return emptyInput();
+}
+
+export function clearAllRemoteInputs() {
+  remoteInputs.clear();
 }
 
 export function onAction(fn) {

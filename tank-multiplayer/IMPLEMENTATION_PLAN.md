@@ -8,8 +8,8 @@ Convert the single-file Battle City clone (`tank.html`) into an online multiplay
 |-------|------|--------|
 | 0 | Refactor for multiplayer readiness | **Done** |
 | 1 | Local multiplayer (co-op) | **Done** |
-| 2 | WebSocket room server + lobby | Pending |
-| 3 | Authoritative sync | Pending |
+| 2 | WebSocket room server + lobby | **Done** |
+| 3 | Full server-authoritative sim | Pending |
 | 4 | Online UX polish | Pending |
 | 5 | Deploy (free hosting) | Pending |
 
@@ -139,40 +139,51 @@ npm start
 
 ---
 
-## Phase 2 — Room server + lobby — Pending
+## Phase 2 — Room server + lobby — **Done**
 
 Goals:
 
-- [ ] Node HTTP + WebSocket server
-- [ ] `createRoom` → short room code (e.g. `AB12`)
-- [ ] `joinRoom(code, name)`
-- [ ] Room states: `waiting` → `countdown` → `playing` → `ended`
-- [ ] Server picks `mapSeed` once; broadcast full map (or seed) on start
-- [ ] Client `net.js`: connect, join, send inputs, receive events
-- [ ] Still can run simulation on host client **or** already move to server (prefer server early)
+- [x] Node HTTP + WebSocket server (serves `client/` + `/health`)
+- [x] `create` → short room code (e.g. `4U7R`)
+- [x] `join` by code + nickname
+- [x] Room phases: `waiting` → `playing` → `ended`
+- [x] Server picks `mapSeed` on start; broadcasts roster + player slot ids
+- [x] Client `net.js` + lobby UI (create / join / ready / start)
+- [x] **Host-authoritative** play: host runs `fixedUpdate`, relays state @ ~20 Hz
+- [x] Guests send inputs @ ~30 Hz; server relays to host as `peer_input`
+- [x] Snapshot serialize/apply (`snapshot.js`)
 
-**Suggested messages (draft)**
+**Run**
+
+```bash
+cd tank-multiplayer
+npm install
+npm start
+# open http://localhost:8080 on each machine/browser
+```
+
+**Messages (implemented)**
 
 ```text
-C→S  { type: "create", name }
-C→S  { type: "join", code, name }
-C→S  { type: "ready" }
-C→S  { type: "input", seq, up, down, left, right, fire }
-
-S→C  { type: "room", code, players: [...] }
-S→C  { type: "start", mapSeed, playerIds }
-S→C  { type: "state", tick, players, enemies, bullets, events }
-S→C  { type: "ended", reason, scores }
+C→S  hello | create | join | ready | start | input | state | leave
+S→C  welcome | room | start | peer_input | state | ended | error
 ```
+
+**Authority model (Phase 2)**
+
+- First player in room = host
+- Host simulates the match and sends snapshots
+- Guests render snapshots only (no local sim)
+- Not cheat-proof; full server sim is Phase 3
 
 ---
 
-## Phase 3 — Authoritative sync — Pending
+## Phase 3 — Full server-authoritative sim — Pending
 
 Goals:
 
-- [ ] Run `fixedUpdate` **only on server**
-- [ ] Clients send inputs only (10–20 Hz or on change)
+- [ ] Run `fixedUpdate` **only on server** (per-room instance)
+- [ ] Clients send inputs only (no host special case)
 - [ ] Server broadcasts snapshots 15–30 Hz
 - [ ] Map deltas (brick broken) via events, not full map every frame
 - [ ] Port collision / fire / power-up rules fully server-side
@@ -244,12 +255,13 @@ Goals:
 |------|------|--------|
 | 1 | Refactor + multi-player array + seeded maps | **Done** (Phase 0) |
 | 2 | Local 2-player co-op | **Done** (Phase 1) |
-| 3 | Node WS server + room code + state broadcast | Phase 2–3 |
-| 4 | Deploy Fly/Render + Pages | Phase 5 |
-| 5+ | PvP, reconnect, polish | Phase 4+ |
+| 3 | Node WS server + room code + host state relay | **Done** (Phase 2) |
+| 4 | Move sim fully to server | Phase 3 |
+| 5 | Deploy Fly/Render + Pages | Phase 5 |
+| 6+ | PvP, reconnect, polish | Phase 4+ |
 
 ---
 
 ## Next action
 
-Start **Phase 2**: scaffold `server/` with `ws`, room codes, and a thin client `net.js` that can join a room and receive a `start` + `mapSeed` event (even before full authoritative sim).
+Start **Phase 3**: run `fixedUpdate` on the server per room (instance-based game state), drop host-authoritative relay, all clients become thin input+render clients.
