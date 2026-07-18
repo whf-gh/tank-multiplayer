@@ -49,6 +49,11 @@ export class Match {
     this.sim.setInput(playerId, input);
   }
 
+  /** @param {string} playerId @param {boolean} connected */
+  setConnected(playerId, connected) {
+    this.sim.setConnected(playerId, connected);
+  }
+
   step() {
     if (!this.running || this._ended) return;
     this.room.touch();

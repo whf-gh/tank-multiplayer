@@ -51,6 +51,7 @@ function tankSnap(t) {
     isPlayer: t.isPlayer,
     type: t.type,
     color: t.color,
+    disconnected: false,
     x: t.x,
     y: t.y,
     gx: t.gx,
@@ -79,6 +80,8 @@ export class Simulation {
     this.g = createGameState();
     /** @type {Map<string, {up:boolean,down:boolean,left:boolean,right:boolean,fire:boolean}>} */
     this.inputs = new Map();
+    /** playerIds currently disconnected (frozen) — server-only concept */
+    this.disconnected = new Set();
     /** @type {{ onGameOver?: Function, onMsg?: Function, onUI?: Function }} */
     this.hooks = {};
   }
@@ -89,6 +92,14 @@ export class Simulation {
 
   setHooks(hooks = {}) {
     this.hooks = { ...this.hooks, ...hooks };
+  }
+
+  /** Mark a player disconnected (tank frozen, no input, no respawn). */
+  setConnected(playerId, connected) {
+    if (!playerId) return;
+    if (connected) this.disconnected.delete(playerId);
+    else this.disconnected.add(playerId);
+    this.inputs.delete(playerId);
   }
 
   /**
@@ -228,6 +239,7 @@ export class Simulation {
     tank.applyPower(power);
     tank.local = false;
     g.players.set(playerId, tank);
+    this.disconnected.delete(playerId);
   }
 
   spawnEnemy() {
@@ -292,6 +304,7 @@ export class Simulation {
     }
 
     for (const [id, p] of g.players) {
+      if (this.disconnected.has(id)) continue; // frozen; no update/respawn
       if (!p.alive && p.spawnT <= 0) continue;
       if (p.alive) p.update(g, this.getInput(id));
     }
@@ -314,6 +327,11 @@ export class Simulation {
     const still = [];
     for (const pr of g.pendingRespawns) {
       if (g.tick >= pr.at) {
+        if (this.disconnected.has(pr.playerId)) {
+          // Player still gone — drop the respawn; tank stays frozen.
+          still.push(pr); // keep retrying until they reconnect or lives hit 0
+          continue;
+        }
         if (g.lives >= 0 && g.baseAlive) this.respawnPlayer(pr.playerId);
       } else {
         still.push(pr);
@@ -365,7 +383,11 @@ export class Simulation {
       enemyQueueLen: g.enemyQueue.length,
       spawnTimer: g.spawnTimer,
       shake: g.shake,
-      players: [...g.players.values()].map(tankSnap),
+      players: [...g.players.values()].map((t) => {
+        const s = tankSnap(t);
+        s.disconnected = this.disconnected.has(t.id);
+        return s;
+      }),
       enemies: g.enemies.map(tankSnap),
       bullets: g.bullets.map((b) => ({
         x: b.x,

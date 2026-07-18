@@ -70,6 +70,7 @@ export function applySnapshot(snap, localPlayerId = null) {
     }
     applyTank(t, s);
     t.local = s.id === localPlayerId;
+    t.disconnected = !!s.disconnected;
   }
   for (const id of [...game.players.keys()]) {
     if (!seen.has(id)) game.players.delete(id);

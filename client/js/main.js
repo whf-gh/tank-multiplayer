@@ -33,6 +33,11 @@ let lobbyRoom = null;
 let myReady = false;
 let lastInputSend = 0;
 let gameOverShown = false;
+let myToken = null;
+let myName = 'Player';
+let disconnectOverlayShown = false;
+let reconnectTimer = null;
+let wokeNoticeShown = false;
 
 function el(id) {
   return document.getElementById(id);
@@ -120,11 +125,14 @@ function localMenu() {
 }
 
 function onlineMenu(status = '') {
+  const prefilled = (new URLSearchParams(location.search).get('name') || '').trim();
   showMenu(`
     <h1>联机房间</h1>
     <p class="sub">ONLINE LOBBY</p>
     <label class="mode-label">昵称
-      <input id="playerName" class="text-input" maxlength="16" value="Player" placeholder="昵称" />
+      <input id="playerName" class="text-input" maxlength="16" value="${escapeHtml(
+        prefilled || myName || 'Player'
+      )}" placeholder="昵称" />
     </label>
     <div class="menu-actions row">
       <button class="btn" id="btnCreate">创建房间</button>
@@ -135,17 +143,18 @@ function onlineMenu(status = '') {
   `);
 }
 
-function joinMenu(status = '') {
+function joinMenu(status = '', presetCode = '') {
+  const preset = presetCode || (new URLSearchParams(location.search).get('room') || '').trim().toUpperCase();
   showMenu(`
     <h1>加入房间</h1>
     <p class="sub">JOIN ROOM</p>
     <label class="mode-label">昵称
       <input id="playerName" class="text-input" maxlength="16" value="${escapeHtml(
-        document.getElementById('playerName')?.value?.trim() || 'Player'
+        document.getElementById('playerName')?.value?.trim() || myName || 'Player'
       )}" placeholder="昵称" />
     </label>
     <label class="mode-label">房间号（创建后显示的 4 位代码）
-      <input id="roomCode" class="text-input" maxlength="6" placeholder="例如 AB12" style="text-transform:uppercase" />
+      <input id="roomCode" class="text-input" maxlength="6" value="${escapeHtml(preset)}" placeholder="例如 AB12" style="text-transform:uppercase" />
     </label>
     <div class="menu-actions row">
       <button class="btn" id="btnDoJoin">加入</button>
@@ -163,9 +172,13 @@ function lobbyView(room) {
     .map(
       (p) =>
         `<li class="${p.isHost ? 'host' : ''}">${escapeHtml(p.name)}
-          <span>${p.playerId}${p.ready ? ' · 已准备' : ''}${p.isHost ? ' · 房主' : ''}</span></li>`
+          <span>${p.playerId}${p.ready ? ' · 已准备' : ''}${
+          p.isHost ? ' · 房主' : ''
+        }${p.connected === false ? ' · 离线' : ''}</span></li>`
     )
     .join('');
+
+  const inviteUrl = `${location.origin}${location.pathname}?room=${room.code}`;
 
   showMenu(`
     <h1>房间 ${room.code}</h1>
@@ -181,9 +194,23 @@ function lobbyView(room) {
           : ''
       }
     </div>
+    <div class="menu-actions row">
+      <button class="btn btn-ghost" id="btnCopyCode" title="复制邀请链接">复制房间号</button>
+    </div>
     <button class="btn btn-ghost" id="btnLeaveLobby">离开房间</button>
-    <p class="hint">全员准备后由房主开始 · 操作: <kbd>WASD</kbd>/<kbd>方向键</kbd> + <kbd>J</kbd>/<kbd>空格</kbd></p>
+    <p class="hint">全员准备后由房主开始 · 邀请链接: <code>${escapeHtml(inviteUrl)}</code></p>
   `);
+
+  el('btnCopyCode')?.addEventListener('click', () => {
+    const text = room.code;
+    navigator.clipboard?.writeText(text).then(
+      () => {
+        const b = el('btnCopyCode');
+        if (b) b.textContent = '已复制!';
+      },
+      () => {}
+    );
+  });
 }
 
 function escapeHtml(s) {
@@ -216,16 +243,41 @@ function resetNetPlay() {
   clearAllRemoteInputs();
   myReady = false;
   lobbyRoom = null;
+  hideDisconnectOverlay();
+  clearToken();
 }
 
 async function ensureNet() {
   if (net?.connected) return net;
   net = new NetClient();
+  // Free host may cold-start — surface a "waking server" notice.
+  const wakeTimer = setTimeout(() => {
+    if (!net?.connected) {
+      const st = el('netStatus');
+      if (st && !st.textContent.includes('连接中')) st.textContent = '正在唤醒服务器…';
+      else if (st) st.textContent = '正在唤醒服务器…';
+    }
+  }, 1500);
+  const wakeClear = () => clearTimeout(wakeTimer);
   await net.connect(NetClient.defaultUrl(), {
-    onWelcome: () => {},
+    onWelcome: () => {
+      wakeClear();
+      // If we have a saved token and were mid-session, attempt reconnect.
+      const saved = loadToken();
+      if (saved && pendingReconnect) {
+        pendingReconnect = false;
+        net.reconnect(saved.token, myName);
+      }
+    },
     onRoom: (msg) => {
+      if (msg.token) saveToken(msg.token, msg.code);
       lobbyRoom = msg;
-      if (game.netRole === 'local' || game.state === 'menu' || game.state === 'gameover' || overlay && !overlay.classList.contains('hidden')) {
+      if (msg.reconnected) {
+        // We re-joined — refresh local id mapping from roster.
+        afterReconnect(msg);
+        return;
+      }
+      if (game.netRole === 'local' || game.state === 'menu' || game.state === 'gameover' || (overlay && !overlay.classList.contains('hidden'))) {
         // only refresh lobby UI when not mid-play render
         if (game.state !== 'playing' && game.state !== 'ending') {
           lobbyView(msg);
@@ -242,6 +294,7 @@ async function ensureNet() {
       }
     },
     onEnded: (msg) => {
+      clearReconnectTimer();
       if (gameOverShown) return;
       if (msg.reason === 'gameover') {
         gameOverMenu(' · 联机');
@@ -257,20 +310,41 @@ async function ensureNet() {
     onError: (msg) => {
       const st = el('netStatus');
       if (st) st.textContent = msg.message || '错误';
-      else alert(msg.message || '错误');
+      else if (game.netRole !== 'online') alert(msg.message || '错误');
       // Re-show the online form so a typo/space in the code can be corrected.
-      if (game.netRole !== 'online') onlineMenu(msg.message || '错误');
+      if (game.netRole !== 'online' && !gameOverlayBlocked()) onlineMenu(msg.message || '错误');
+    },
+    onDisconnect: (msg) => {
+      // A player dropped. If it's me, show reconnect overlay; otherwise just a status.
+      if (msg.playerId === game.localPlayerId) {
+        showDisconnectOverlay();
+      } else {
+        const who = lobbyRoom?.players.find((p) => p.playerId === msg.playerId);
+        showMsg(`${who?.name || '队友'} 掉线 (可重连)`);
+      }
+    },
+    onReconnected: (msg) => {
+      if (msg.playerId === game.localPlayerId) {
+        hideDisconnectOverlay();
+      } else {
+        showMsg(`${msg.name || '队友'} 已重连`);
+      }
     },
     onClose: () => {
       if (game.netRole === 'online') {
         if (!gameOverShown && game.state === 'playing') {
-          showMenu(`
-            <h1>连接断开</h1>
-            <p class="sub">与服务器的连接已关闭</p>
-            <button class="btn" id="btnMenu">返回主菜单</button>
-          `);
-          resetNetPlay();
-          game.state = 'menu';
+          // Connection dropped — try to reconnect within TTL.
+          if (loadToken()) {
+            showDisconnectOverlay();
+          } else {
+            showMenu(`
+              <h1>连接断开</h1>
+              <p class="sub">与服务器的连接已关闭</p>
+              <button class="btn" id="btnMenu">返回主菜单</button>
+            `);
+            resetNetPlay();
+            game.state = 'menu';
+          }
         }
       }
     },
@@ -278,9 +352,129 @@ async function ensureNet() {
   return net;
 }
 
+let pendingReconnect = false;
+
+function saveToken(token, code) {
+  myToken = token;
+  try {
+    localStorage.setItem('tank_token', JSON.stringify({ token, code, name: myName }));
+  } catch {
+    /* ignore */
+  }
+}
+
+function loadToken() {
+  try {
+    const raw = localStorage.getItem('tank_token');
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (!obj || !obj.token) return null;
+    myToken = obj.token;
+    if (obj.name) myName = obj.name;
+    return obj;
+  } catch {
+    return null;
+  }
+}
+
+function clearToken() {
+  myToken = null;
+  try {
+    localStorage.removeItem('tank_token');
+  } catch {
+    /* ignore */
+  }
+}
+
+function gameOverlayBlocked() {
+  // When a disconnect overlay is up we shouldn't clobber it with the online form.
+  return disconnectOverlayShown;
+}
+
+function showDisconnectOverlay() {
+  if (disconnectOverlayShown) return;
+  disconnectOverlayShown = true;
+  const token = loadToken();
+  showMenu(`
+    <h1>连接断开</h1>
+    <p class="sub">正在尝试重连…</p>
+    <p class="status-line" id="reconStatus">重连窗口 15 秒内有效</p>
+    <div class="menu-actions row">
+      <button class="btn" id="btnRetryNow">立即重连</button>
+      <button class="btn btn-ghost" id="btnGiveUp">放弃</button>
+    </div>
+  `);
+  el('btnRetryNow')?.addEventListener('click', () => doReconnect());
+  el('btnGiveUp')?.addEventListener('click', () => {
+    clearReconnectTimer();
+    hideDisconnectOverlay();
+    net?.leave();
+    resetNetPlay();
+    game.state = 'menu';
+    defaultMenu();
+  });
+
+  // Auto-retry every 2s while window open.
+  clearReconnectTimer();
+  reconnectTimer = setInterval(() => {
+    if (net?.connected) {
+      doReconnect();
+    } else {
+      ensureNet()
+        .then(() => doReconnect())
+        .catch(() => {});
+    }
+  }, 2000);
+}
+
+function doReconnect() {
+  const token = loadToken();
+  if (!token) {
+    hideDisconnectOverlay();
+    resetNetPlay();
+    game.state = 'menu';
+    defaultMenu();
+    return;
+  }
+  pendingReconnect = true;
+  if (net?.connected) {
+    net.reconnect(token.token, myName);
+    pendingReconnect = false;
+  } else {
+    ensureNet().then(() => {}).catch(() => {});
+  }
+}
+
+function hideDisconnectOverlay() {
+  disconnectOverlayShown = false;
+  clearReconnectTimer();
+}
+
+function clearReconnectTimer() {
+  if (reconnectTimer) {
+    clearInterval(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function afterReconnect(msg) {
+  hideDisconnectOverlay();
+  const me = (msg.roster || msg.players || []).find(
+    (r) => r.clientId === net?.clientId || r.id === net?.clientId
+  );
+  if (msg.phase === 'playing' && game.netRole === 'online') {
+    // Already in a match — just resume; localPlayerId stays the same (slot preserved).
+    if (game.localPlayerId == null && me) game.localPlayerId = me.playerId;
+    hideOverlay();
+  } else {
+    lobbyView(msg);
+  }
+}
+
 function onMatchStart(msg) {
   ensureAudio();
   gameOverShown = false;
+  hideDisconnectOverlay();
   const me = (msg.roster || []).find((r) => r.clientId === net?.clientId);
   const localPlayerId = me?.playerId || msg.playerIds?.[0] || 'p1';
 
@@ -318,6 +512,7 @@ function bindMenuButtons() {
   el('btnCreate')?.addEventListener('click', async () => {
     try {
       const name = el('playerName')?.value?.trim() || 'Player';
+      myName = name;
       const st = el('netStatus');
       if (st) st.textContent = '连接中…';
       await ensureNet();
@@ -330,13 +525,17 @@ function bindMenuButtons() {
     }
   });
 
-  el('btnJoin')?.addEventListener('click', () => joinMenu());
+  el('btnJoin')?.addEventListener('click', () => {
+    const preset = (new URLSearchParams(location.search).get('room') || '').trim().toUpperCase();
+    joinMenu('', preset);
+  });
 
   el('btnJoinBack')?.addEventListener('click', () => onlineMenu());
 
   el('btnDoJoin')?.addEventListener('click', async () => {
     try {
       const name = el('playerName')?.value?.trim() || 'Player';
+      myName = name;
       const code = el('roomCode')?.value?.trim();
       if (!code) {
         joinMenu('请填写房间号');

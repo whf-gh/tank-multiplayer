@@ -19,6 +19,9 @@ const MSG = {
   STATE_SYNC: 'state',
   ENDED: 'ended',
   ERROR: 'error',
+  DISCONNECT: 'disconnect',
+  RECONNECT: 'reconnect',
+  RECONNECTED: 'reconnected',
 };
 
 /**
@@ -30,6 +33,8 @@ const MSG = {
  * @property {(msg:any)=>void} [onState]
  * @property {(msg:any)=>void} [onEnded]
  * @property {(msg:any)=>void} [onError]
+ * @property {(msg:any)=>void} [onDisconnect]
+ * @property {(msg:any)=>void} [onReconnected]
  * @property {()=>void} [onOpen]
  * @property {()=>void} [onClose]
  */
@@ -108,6 +113,12 @@ export class NetClient {
           case MSG.ERROR:
             this.handlers.onError?.(msg);
             break;
+          case MSG.DISCONNECT:
+            this.handlers.onDisconnect?.(msg);
+            break;
+          case MSG.RECONNECTED:
+            this.handlers.onReconnected?.(msg);
+            break;
           default:
             break;
         }
@@ -176,6 +187,10 @@ export class NetClient {
 
   leave() {
     return this.send({ type: MSG.LEAVE });
+  }
+
+  reconnect(token, name) {
+    return this.send({ type: MSG.RECONNECT, token, name });
   }
 
   close() {

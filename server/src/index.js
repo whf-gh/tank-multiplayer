@@ -71,7 +71,10 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocketServer({ server });
 
-setInterval(() => rooms.sweep(), 60_000);
+setInterval(() => {
+  rooms.expireReservations();
+  rooms.sweep();
+}, 60_000);
 
 function send(ws, obj) {
   const raw = safeJson(obj);
@@ -97,8 +100,8 @@ wss.on('connection', (ws) => {
     if (msg.type === MSG.CREATE) {
       const name = String(msg.name || ws.clientName || 'Host').slice(0, 16);
       ws.clientName = name;
-      const room = rooms.create(clientId, name, ws);
-      send(ws, room.lobbySnapshot());
+      const { room, token } = rooms.create(clientId, name, ws);
+      send(ws, { ...room.lobbySnapshot(), token });
       return;
     }
 
@@ -110,7 +113,35 @@ wss.on('connection', (ws) => {
         send(ws, { type: MSG.ERROR, message: res.error });
         return;
       }
+      send(ws, { ...res.room.lobbySnapshot(), token: res.token });
       res.room.broadcast(res.room.lobbySnapshot());
+      return;
+    }
+
+    if (msg.type === MSG.RECONNECT) {
+      const token = String(msg.token || '');
+      const name = String(msg.name || ws.clientName || 'Player').slice(0, 16);
+      ws.clientName = name;
+      if (!token) {
+        send(ws, { type: MSG.ERROR, message: '缺少重连令牌' });
+        return;
+      }
+      const res = rooms.reconnect(token, clientId, name, ws);
+      if (!res.ok) {
+        send(ws, { type: MSG.ERROR, message: res.error });
+        return;
+      }
+      const room = res.room;
+      const member = room.members.get(clientId);
+      if (room.phase === 'playing' && room.match && member?.playerId) {
+        room.match.setConnected(member.playerId, true);
+      }
+      send(ws, { ...room.lobbySnapshot(), reconnected: true });
+      room.broadcast(room.lobbySnapshot());
+      if (room.phase === 'playing' && room.match) {
+        room.match.broadcastState();
+        room.broadcast({ type: MSG.RECONNECTED, playerId: member?.playerId, name: member?.name });
+      }
       return;
     }
 
@@ -163,14 +194,15 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === MSG.LEAVE) {
-      const room = rooms.leave(clientId);
+      const room = rooms.leave(clientId, true);
       if (room) room.broadcast(room.lobbySnapshot());
       return;
     }
   });
 
   ws.on('close', () => {
-    rooms.leave(clientId);
+    // Unintentional drop → freeze tank, allow reconnect within TTL.
+    rooms.leave(clientId, false);
   });
 });
 

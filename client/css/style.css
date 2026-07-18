@@ -68,6 +68,12 @@ canvas { display: block; image-rendering: pixelated; }
 }
 #overlay p { color: #a8b8d0; margin: 6px 0; font-size: 15px; }
 #overlay .sub { font-size: 20px; color: #ffd86b; margin: 10px 0 16px; }
+#overlay code {
+  display: inline-block; max-width: 300px; overflow: hidden; text-overflow: ellipsis;
+  background: #1a2740; color: #7fb3ff; padding: 2px 6px; border-radius: 4px;
+  font-size: 12px; border: 1px solid #3a4d70; word-break: break-all;
+}
+#overlay .btn-ghost.btn-sm { padding: 6px 14px; font-size: 12px; margin-top: 8px; }
 .mode-label {
   display: flex; flex-direction: column; gap: 6px;
   font-size: 13px; color: #a8b8d0; margin-top: 12px;

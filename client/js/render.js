@@ -38,6 +38,19 @@ export function render(ctx) {
   for (const p of game.players.values()) {
     if (p.alive || p.spawnT > 0) p.draw(ctx);
   }
+  // Mark disconnected (frozen) players.
+  for (const p of game.players.values()) {
+    if (p.disconnected && (p.alive || p.spawnT > 0)) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(120,30,30,.45)';
+      ctx.fillRect(p.x, p.y, 34, 34);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('掉线', p.x + 17, p.y + 21);
+      ctx.restore();
+    }
+  }
   for (const e of game.enemies) e.draw(ctx);
 
   drawTrees(ctx);

@@ -20,6 +20,11 @@ export const MSG = {
   ENDED: 'ended',
   ERROR: 'error',
   PONG: 'pong',
+
+  // Phase 4: disconnect / reconnect
+  DISCONNECT: 'disconnect',
+  RECONNECT: 'reconnect',
+  RECONNECTED: 'reconnected',
 };
 
 export function safeJson(data) {

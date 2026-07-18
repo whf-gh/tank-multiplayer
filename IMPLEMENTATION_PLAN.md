@@ -10,7 +10,7 @@ Convert the single-file Battle City clone (`tank.html`) into an online multiplay
 | 1 | Local multiplayer (co-op) | **Done** |
 | 2 | WebSocket room server + lobby | **Done** |
 | 3 | Full server-authoritative sim | **Done** |
-| 4 | Online UX polish | Pending |
+| 4 | Online UX polish | **Done** |
 | 5 | Deploy (free hosting) | Pending |
 
 ---
@@ -97,7 +97,7 @@ tank-multiplayer/
 | Realtime | WebSocket (`ws` or Colyseus) |
 | Server runtime | Node.js |
 | Frontend host | Cloudflare Pages / GitHub Pages |
-| Backend host | Fly.io (preferred) or Render |
+| Backend host | Render (preferred) |
 
 ---
 
@@ -165,8 +165,8 @@ npm start
 **Messages (implemented)**
 
 ```text
-C→S  hello | create | join | ready | start | input | state | leave
-S→C  welcome | room | start | peer_input | state | ended | error
+C→S  hello | create | join | ready | start | input | state | leave | reconnect
+S→C  welcome | room | start | peer_input | state | ended | error | disconnect | reconnected
 ```
 
 **Authority model (Phase 2)**
@@ -198,17 +198,26 @@ Goals:
 
 ---
 
-## Phase 4 — Online UX — Pending
+## Phase 4 — Online UX — Done
 
 Goals:
 
-- [ ] Nickname + color pick
-- [ ] Room code UI + “quick join” (optional)
-- [ ] Disconnect: freeze tank or short timeout then remove
-- [ ] Host leave: transfer host or end room
-- [ ] Late join: lobby only (no mid-match for v1)
-- [ ] Reconnect window (same player id, short TTL)
-- [ ] “Waking server…” if free host cold-starts
+- [x] Nickname + color pick (color auto-assigned by slot p1–p4)
+- [x] Room code UI + “quick join” (invite link `?room=CODE`, copy button, URL prefill)
+- [x] Disconnect: freeze tank (short TTL) then remove; mid-match drop no longer ends the room
+- [x] Host leave: transfer host to next connected player (room keeps playing)
+- [x] Late join: lobby only (no mid-match for v1)
+- [x] Reconnect window (per-player token in localStorage, 15s TTL, auto-retry overlay)
+- [x] “Waking server…” notice when the WS connection is slow to open (free host cold-start)
+
+**Implementation notes**
+
+- `hello/create/join` now return a `token` the client persists in `localStorage`.
+- `reconnect { token, name }` re-attaches the same `playerId` slot; the server keeps the
+  tank frozen (no input, no respawn) while disconnected and resumes it on reconnect.
+- Disconnected players are flagged `connected:false` in lobby and `disconnected:true` in
+  snapshots; the canvas dims frozen tanks with a “掉线” tag.
+- Host promotion: `Room._promoteHost()` picks the first still-connected member.
 
 **Design locks**
 
@@ -228,12 +237,22 @@ Goals:
 | Role | Service | Notes |
 |------|---------|--------|
 | Frontend | Cloudflare Pages or GitHub Pages | Static client |
-| Game server | Fly.io (preferred) or Render | WebSocket + always-on or cold start |
+| Game server | Render (preferred) | WebSocket; free tier spins down when idle (cold start) |
 | Dev tunnel | ngrok | Quick friend tests |
 
 **Avoid for the game loop:** static-only hosts (Pages alone), pure serverless without a durable room process.
 
-**Suggested combo:** client on Cloudflare Pages, server on Fly.io (`wss://…`).
+**Suggested combo:** client on Cloudflare Pages, server on Render (`wss://…`).
+
+**Render notes (server)**
+- New **Web Service** from the Git repo; Runtime = Node.
+- Build command: `npm install` (no build step — server is plain ES modules).
+- Start command: `node server/src/index.js` (reads `PORT` from env, already supported).
+- Add a health check on `GET /health` (already implemented) so Render's checker keeps the
+  instance warm-ish; free tier still sleeps after ~15 min idle → the client "waking server"
+  notice (Phase 4) covers the cold start.
+- The server serves `client/` statically, so a single Render service is enough for both the
+  game and the WebSocket; point the client `NetClient.defaultUrl()` at the Render URL.
 
 ---
 
@@ -264,6 +283,9 @@ Goals:
 
 ## Next action
 
-Phase 3 is complete — the server simulates each room authoritatively and all clients are thin
-input + render surfaces. Next: **Phase 4** (online UX polish — disconnect handling, reconnect
-window, nickname/color pick) and **Phase 5** (deploy to Fly.io + Cloudflare Pages).
+Phase 4 is complete — online UX is polished: nickname entry, room-code invite links with
+copy/quick-join, mid-match disconnect freeze with a 15s reconnect window (per-player token),
+host-leave host transfer, and a "waking server" notice. All clients remain thin input + render
+surfaces against the authoritative server. Next: **Phase 5** — deploy the static client to
+Cloudflare Pages (or GitHub Pages) and the Node WebSocket server to Render (`wss://…`), with
+ngrok for quick friend tests.
