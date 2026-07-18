@@ -1,38 +1,9 @@
 /**
- * Serialize / apply game state for host-authoritative multiplayer.
+ * Apply server snapshots onto the local display game state.
  */
 
 import { Tank, Bullet, Powerup } from './entities.js';
 import { game } from './game.js';
-
-function tankSnap(t) {
-  return {
-    id: t.id,
-    isPlayer: t.isPlayer,
-    type: t.type,
-    color: t.color,
-    x: t.x,
-    y: t.y,
-    gx: t.gx,
-    gy: t.gy,
-    targetGx: t.targetGx,
-    targetGy: t.targetGy,
-    isMoving: t.isMoving,
-    dir: t.dir,
-    alive: t.alive,
-    hp: t.hp,
-    maxHp: t.maxHp,
-    shield: t.shield,
-    spawnT: t.spawnT,
-    power: t.power,
-    cooldown: t.cooldown,
-    speed: t.speed,
-    bulletSpeed: t.bulletSpeed,
-    bulletPower: t.bulletPower,
-    fireRate: t.fireRate,
-    track: t.track,
-  };
-}
 
 function applyTank(t, s) {
   t.x = s.x;
@@ -61,52 +32,7 @@ function applyTank(t, s) {
 }
 
 /**
- * Build a network snapshot from current game state (host).
- */
-export function buildSnapshot() {
-  const players = [];
-  for (const p of game.players.values()) {
-    players.push(tankSnap(p));
-  }
-  return {
-    tick: game.tick,
-    state: game.state,
-    level: game.level,
-    score: game.score,
-    lives: game.lives,
-    power: game.power,
-    baseAlive: game.baseAlive,
-    enemiesKilled: game.enemiesKilled,
-    mapSeed: game.mapSeed,
-    map: game.map,
-    enemyQueueLen: game.enemyQueue.length,
-    spawnTimer: game.spawnTimer,
-    shake: game.shake,
-    players,
-    enemies: game.enemies.map(tankSnap),
-    bullets: game.bullets.map((b) => ({
-      x: b.x,
-      y: b.y,
-      dx: b.dx,
-      dy: b.dy,
-      speed: b.speed,
-      power: b.power,
-      ownerId: b.owner?.id ?? null,
-      ownerIsPlayer: !!(b.owner && b.owner.isPlayer),
-    })),
-    powerups: game.powerups.map((pu) => ({
-      x: pu.x,
-      y: pu.y,
-      type: pu.type,
-      life: pu.life,
-      bob: pu.bob,
-    })),
-  };
-}
-
-/**
- * Apply host snapshot onto local game (guest).
- * @param {ReturnType<typeof buildSnapshot>} snap
+ * @param {object} snap
  * @param {string|null} localPlayerId
  */
 export function applySnapshot(snap, localPlayerId = null) {
@@ -124,10 +50,8 @@ export function applySnapshot(snap, localPlayerId = null) {
   game.map = snap.map;
   game.spawnTimer = snap.spawnTimer;
   game.shake = snap.shake;
-  // guest doesn't need full enemy queue contents
   game.enemyQueue = Array(snap.enemyQueueLen || 0).fill('normal');
 
-  // Players
   const seen = new Set();
   for (const s of snap.players || []) {
     seen.add(s.id);
@@ -151,7 +75,6 @@ export function applySnapshot(snap, localPlayerId = null) {
     if (!seen.has(id)) game.players.delete(id);
   }
 
-  // Enemies — rebuild list
   game.enemies = (snap.enemies || []).map((s) => {
     const t = new Tank({
       gx: s.gx,
@@ -166,17 +89,16 @@ export function applySnapshot(snap, localPlayerId = null) {
     return t;
   });
 
-  // Bullets — lightweight rebuild
-  const ownerMap = new Map([...game.players.values(), ...game.enemies].map((t) => [t.id, t]));
+  const ownerMap = new Map(
+    [...game.players.values(), ...game.enemies].map((t) => [t.id, t])
+  );
   game.bullets = (snap.bullets || []).map((s) => {
     const owner =
-      ownerMap.get(s.ownerId) ||
-      ({
+      ownerMap.get(s.ownerId) || {
         id: s.ownerId,
         isPlayer: s.ownerIsPlayer,
-      });
-    const b = new Bullet(s.x, s.y, s.dx, s.dy, s.speed, s.power, owner);
-    return b;
+      };
+    return new Bullet(s.x, s.y, s.dx, s.dy, s.speed, s.power, owner);
   });
 
   game.powerups = (snap.powerups || []).map((s) => {
@@ -188,6 +110,5 @@ export function applySnapshot(snap, localPlayerId = null) {
     return pu;
   });
 
-  // Cosmetics stay local / empty on guest
   if (!game.particles) game.particles = [];
 }

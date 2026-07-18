@@ -31,7 +31,7 @@ let splitControls = false;
 
 /**
  * Online mode: only this player id reads the local keyboard (full WASD/arrows).
- * Other ids use remote injection on the host.
+ * The server simulates all tanks; this client just sends its own input.
  * @type {string|null}
  */
 let onlineLocalId = null;

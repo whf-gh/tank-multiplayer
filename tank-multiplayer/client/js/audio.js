@@ -1,7 +1,11 @@
-/** WebAudio SFX helpers */
+/** WebAudio SFX helpers — no-ops in Node / without window */
 
 let audioCtx = null;
 let muted = false;
+
+function hasWindow() {
+  return typeof window !== 'undefined';
+}
 
 export function isMuted() {
   return muted;
@@ -17,6 +21,7 @@ export function toggleMute() {
 }
 
 export function ensureAudio() {
+  if (!hasWindow()) return null;
   if (!audioCtx) {
     try {
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -28,7 +33,7 @@ export function ensureAudio() {
 }
 
 export function sfx(type) {
-  if (muted) return;
+  if (muted || !hasWindow()) return;
   try {
     const ctx = ensureAudio();
     if (!ctx) return;

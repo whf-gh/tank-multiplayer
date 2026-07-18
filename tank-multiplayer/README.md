@@ -1,6 +1,6 @@
 # Tank Battle — Multiplayer
 
-Battle City–style tank game with **local co-op** and **online rooms** (Phase 2: host-authoritative).
+Battle City–style tank game with **local co-op** and **online rooms** (Phase 3: server-authoritative).
 
 ## Status
 
@@ -8,8 +8,8 @@ Battle City–style tank game with **local co-op** and **online rooms** (Phase 2
 |-------|-------------|--------|
 | **0** | Modular client, players Map, seeded maps, fixed tick | **Done** |
 | **1** | Local 2-player co-op | **Done** |
-| **2** | WebSocket lobby + online co-op (host sims, guests receive state) | **Done** |
-| **3** | Full server-authoritative simulation | Next |
+| **2** | WebSocket lobby + room codes | **Done** |
+| **3** | Full server-authoritative simulation | **Done** |
 | **4–5** | UX polish + free-host deploy | Planned |
 
 See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for the full plan.
@@ -37,17 +37,22 @@ Open **http://localhost:8080** (serves the client and WebSocket on the same port
 4. Everyone **准备** → host **开始游戏** (or **强制开始**)  
 5. Each player uses `WASD` / arrows + fire on their own machine  
 
-## Architecture (Phase 2)
+## Architecture (Phase 3 — server-authoritative)
 
 ```
-Browser (host)  ──input + state snapshots──►  Node server  ──state──► Browser (guest)
-Browser (guest) ──input───────────────────►  (relay only)  ──peer_input──► host
+Browser (client A) ──input only──►  Node server (runs fixedUpdate @60Hz)  ──snapshot──► Browser A
+Browser (client B) ──input only──►        per-room Match instance          ──snapshot──► Browser B
 ```
 
-- `server/src/` — HTTP static + `ws` lobby / relay  
-- `client/js/net.js` — WebSocket client  
-- `client/js/snapshot.js` — serialize / apply world state  
-- `client/js/game.js` — `fixedUpdate()` (runs on host in online mode)
+- `server/src/match.js` — per-room authoritative tick loop (60 Hz), broadcasts snapshots ~20 Hz
+- `server/src/simulation.js` — shared `Simulation` used by both server and client display
+- `client/js/net.js` — WebSocket client (sends input, applies snapshots)
+- `client/js/snapshot.js` — apply server world state onto the local display
+- `client/js/game.js` — `fixedUpdate()` runs **locally only** in `local` (solo/co-op) mode
+
+All collision, fire, power-up, and win/lose logic runs on the server. Clients are thin
+input + render surfaces; the local keyboard only drives the tank whose `playerId` matches
+`localPlayerId`.
 
 ## Scripts
 

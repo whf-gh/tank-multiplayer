@@ -1,5 +1,6 @@
 /**
- * WebSocket client for lobby + host-authoritative multiplayer.
+ * WebSocket client for lobby + server-authoritative multiplayer.
+ * Clients send input only and render server snapshots.
  */
 
 const MSG = {
@@ -145,7 +146,7 @@ export class NetClient {
   }
 
   join(code, name) {
-    return this.send({ type: MSG.JOIN, code: String(code || '').toUpperCase(), name });
+    return this.send({ type: MSG.JOIN, code: String(code || '').trim().toUpperCase(), name });
   }
 
   setReady(ready) {

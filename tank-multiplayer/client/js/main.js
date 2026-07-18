@@ -11,14 +11,13 @@ import { render } from './render.js';
 import {
   initInput,
   onAction,
-  setRemoteInput,
   getLocalHumanInput,
   clearAllRemoteInputs,
   setOnlineLocalId,
 } from './input.js';
 import { ensureAudio, toggleMute } from './audio.js';
 import { NetClient } from './net.js';
-import { buildSnapshot, applySnapshot } from './snapshot.js';
+import { applySnapshot } from './snapshot.js';
 
 const CVS = document.getElementById('game');
 const CTX = CVS.getContext('2d');
@@ -32,7 +31,6 @@ let net = null;
 /** @type {any} */
 let lobbyRoom = null;
 let myReady = false;
-let lastStateSend = 0;
 let lastInputSend = 0;
 let gameOverShown = false;
 
@@ -72,12 +70,7 @@ function updateUI() {
   if (el('sPlayers')) el('sPlayers').textContent = String(game.players.size || game.localPlayerCount);
   if (el('sSeed')) el('sSeed').textContent = game.mapSeed ? String(game.mapSeed) : '-';
   if (el('sRole')) {
-    const role =
-      game.netRole === 'online-host'
-        ? '主机'
-        : game.netRole === 'online-guest'
-          ? '客户端'
-          : '本地';
+    const role = game.netRole === 'online' ? '联机' : '本地';
     el('sRole').textContent = role;
   }
 }
@@ -102,7 +95,7 @@ function defaultMenu() {
       <button class="btn btn-alt" id="btnOnline">联机房间</button>
     </div>
     <p class="hint">
-      本地: 1–2 人同键盘 · 联机: 房号邀请好友（主机权威同步）
+      本地: 1–2 人同键盘 · 联机: 房号邀请好友（服务器权威同步）
     </p>
   `);
 }
@@ -133,15 +126,32 @@ function onlineMenu(status = '') {
     <label class="mode-label">昵称
       <input id="playerName" class="text-input" maxlength="16" value="Player" placeholder="昵称" />
     </label>
-    <label class="mode-label">房间号（加入时填写）
-      <input id="roomCode" class="text-input" maxlength="6" placeholder="例如 AB12" style="text-transform:uppercase" />
-    </label>
     <div class="menu-actions row">
       <button class="btn" id="btnCreate">创建房间</button>
       <button class="btn btn-alt" id="btnJoin">加入房间</button>
     </div>
     <button class="btn btn-ghost" id="btnBack">返回</button>
     <p class="status-line" id="netStatus">${status || '将连接当前服务器 WebSocket'}</p>
+  `);
+}
+
+function joinMenu(status = '') {
+  showMenu(`
+    <h1>加入房间</h1>
+    <p class="sub">JOIN ROOM</p>
+    <label class="mode-label">昵称
+      <input id="playerName" class="text-input" maxlength="16" value="${escapeHtml(
+        document.getElementById('playerName')?.value?.trim() || 'Player'
+      )}" placeholder="昵称" />
+    </label>
+    <label class="mode-label">房间号（创建后显示的 4 位代码）
+      <input id="roomCode" class="text-input" maxlength="6" placeholder="例如 AB12" style="text-transform:uppercase" />
+    </label>
+    <div class="menu-actions row">
+      <button class="btn" id="btnDoJoin">加入</button>
+      <button class="btn btn-ghost" id="btnJoinBack">返回</button>
+    </div>
+    <p class="status-line" id="netStatus">${status || '把房主分享的房间号填在这里'}</p>
   `);
 }
 
@@ -223,12 +233,8 @@ async function ensureNet() {
       }
     },
     onStart: (msg) => onMatchStart(msg),
-    onPeerInput: (msg) => {
-      if (game.netRole !== 'online-host') return;
-      if (msg.playerId) setRemoteInput(msg.playerId, msg.input || {});
-    },
     onState: (msg) => {
-      if (game.netRole !== 'online-guest') return;
+      if (game.netRole !== 'online') return;
       applySnapshot(msg.snapshot, game.localPlayerId);
       updateUI();
       if (msg.snapshot?.state === 'gameover' && !gameOverShown) {
@@ -252,9 +258,11 @@ async function ensureNet() {
       const st = el('netStatus');
       if (st) st.textContent = msg.message || '错误';
       else alert(msg.message || '错误');
+      // Re-show the online form so a typo/space in the code can be corrected.
+      if (game.netRole !== 'online') onlineMenu(msg.message || '错误');
     },
     onClose: () => {
-      if (game.netRole === 'online-host' || game.netRole === 'online-guest') {
+      if (game.netRole === 'online') {
         if (!gameOverShown && game.state === 'playing') {
           showMenu(`
             <h1>连接断开</h1>
@@ -273,19 +281,18 @@ async function ensureNet() {
 function onMatchStart(msg) {
   ensureAudio();
   gameOverShown = false;
-  const isHost = msg.hostId === net?.clientId;
   const me = (msg.roster || []).find((r) => r.clientId === net?.clientId);
   const localPlayerId = me?.playerId || msg.playerIds?.[0] || 'p1';
 
+  // Phase 3: server is authoritative — every client is a thin input+render client.
   startGame({
     mapSeed: msg.mapSeed,
     playerIds: msg.playerIds,
     localPlayerId,
-    netRole: isHost ? 'online-host' : 'online-guest',
+    netRole: 'online',
   });
 
   hideOverlay();
-  lastStateSend = 0;
   lastInputSend = 0;
 }
 
@@ -323,12 +330,16 @@ function bindMenuButtons() {
     }
   });
 
-  el('btnJoin')?.addEventListener('click', async () => {
+  el('btnJoin')?.addEventListener('click', () => joinMenu());
+
+  el('btnJoinBack')?.addEventListener('click', () => onlineMenu());
+
+  el('btnDoJoin')?.addEventListener('click', async () => {
     try {
       const name = el('playerName')?.value?.trim() || 'Player';
       const code = el('roomCode')?.value?.trim();
       if (!code) {
-        onlineMenu('请填写房间号');
+        joinMenu('请填写房间号');
         return;
       }
       const st = el('netStatus');
@@ -359,9 +370,6 @@ function bindMenuButtons() {
 
 function onGameOver() {
   if (gameOverShown) return;
-  if (game.netRole === 'online-host' && net?.connected) {
-    net.sendState(buildSnapshot());
-  }
   gameOverMenu(game.netRole === 'local' ? '' : ' · 联机');
 }
 
@@ -376,25 +384,16 @@ onAction((action) => {
 defaultMenu();
 
 const runSim = createTicker(fixedUpdate);
-const STATE_HZ = 20;
 const INPUT_HZ = 30;
 
 function loop(now) {
   try {
-    if (game.netRole === 'online-guest') {
-      // Guest: send inputs, no local sim
+    if (game.netRole === 'online') {
+      // Phase 3: thin client — send inputs only; server runs the sim.
       if (game.state === 'playing' || game.state === 'ending') {
         if (now - lastInputSend > 1000 / INPUT_HZ) {
           lastInputSend = now;
           net?.sendInput(getLocalHumanInput());
-        }
-      }
-    } else if (game.netRole === 'online-host') {
-      runSim(now);
-      if ((game.state === 'playing' || game.state === 'ending') && net?.connected) {
-        if (now - lastStateSend > 1000 / STATE_HZ) {
-          lastStateSend = now;
-          net.sendState(buildSnapshot());
         }
       }
     } else {

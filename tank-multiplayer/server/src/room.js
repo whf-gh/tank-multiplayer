@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { MSG, safeJson } from './protocol.js';
+import { Match } from './match.js';
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MAX_PLAYERS = 4;
@@ -35,6 +36,8 @@ export class Room {
     this.mapSeed = randomSeed();
     this.createdAt = Date.now();
     this.lastActive = Date.now();
+    /** @type {Match|null} */
+    this.match = null;
   }
 
   touch() {
@@ -113,6 +116,13 @@ export class Room {
     const raw = safeJson(obj);
     if (raw) m.ws.send(raw);
   }
+
+  stopMatch() {
+    if (this.match) {
+      this.match.stop();
+      this.match = null;
+    }
+  }
 }
 
 export class RoomManager {
@@ -142,7 +152,7 @@ export class RoomManager {
   }
 
   join(code, clientId, name, ws) {
-    const room = this.rooms.get(String(code || '').toUpperCase());
+    const room = this.rooms.get(String(code || '').trim().toUpperCase());
     if (!room) return { ok: false, error: '房间不存在' };
     this.leave(clientId);
     const member = {
@@ -171,18 +181,19 @@ export class RoomManager {
     if (!room) return null;
     room.remove(clientId);
     if (room.members.size === 0) {
+      room.stopMatch();
       this.rooms.delete(code);
       return null;
     }
-    // If mid-game and someone leaves, notify
     room.broadcast(room.lobbySnapshot());
     if (room.phase === 'playing') {
+      room.stopMatch();
+      room.phase = 'ended';
       room.broadcast({
         type: MSG.ENDED,
         reason: 'player_left',
         message: '有玩家离开房间',
       });
-      room.phase = 'ended';
     }
     return room;
   }
@@ -190,9 +201,11 @@ export class RoomManager {
   start(room) {
     if (room.phase !== 'waiting') return { ok: false, error: '无法开始' };
     if (room.members.size < 1) return { ok: false, error: '没有玩家' };
+
     room.mapSeed = randomSeed();
     room.phase = 'playing';
     room.touch();
+
     const playerIds = [...room.members.values()].map((m) => m.playerId);
     const roster = [...room.members.values()].map((m) => ({
       clientId: m.id,
@@ -200,6 +213,15 @@ export class RoomManager {
       playerId: m.playerId,
       isHost: m.id === room.hostClientId,
     }));
+
+    // Authoritative server sim
+    room.stopMatch();
+    room.match = new Match(room, {
+      mapSeed: room.mapSeed,
+      playerIds,
+    });
+    room.match.start();
+
     room.broadcast({
       type: MSG.START_GAME,
       code: room.code,
@@ -207,7 +229,12 @@ export class RoomManager {
       playerIds,
       roster,
       hostId: room.hostClientId,
+      authority: 'server',
     });
+
+    // Immediate first snapshot so clients have map ASAP
+    room.match.broadcastState();
+
     return { ok: true };
   }
 
@@ -215,6 +242,7 @@ export class RoomManager {
     const now = Date.now();
     for (const [code, room] of this.rooms) {
       if (now - room.lastActive > ROOM_IDLE_MS) {
+        room.stopMatch();
         for (const m of room.members.values()) {
           this.clientRoom.delete(m.id);
           try {

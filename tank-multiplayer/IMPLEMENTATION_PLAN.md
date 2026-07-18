@@ -9,7 +9,7 @@ Convert the single-file Battle City clone (`tank.html`) into an online multiplay
 | 0 | Refactor for multiplayer readiness | **Done** |
 | 1 | Local multiplayer (co-op) | **Done** |
 | 2 | WebSocket room server + lobby | **Done** |
-| 3 | Full server-authoritative sim | Pending |
+| 3 | Full server-authoritative sim | **Done** |
 | 4 | Online UX polish | Pending |
 | 5 | Deploy (free hosting) | Pending |
 
@@ -178,17 +178,17 @@ S→C  welcome | room | start | peer_input | state | ended | error
 
 ---
 
-## Phase 3 — Full server-authoritative sim — Pending
+## Phase 3 — Full server-authoritative sim — **Done**
 
 Goals:
 
-- [ ] Run `fixedUpdate` **only on server** (per-room instance)
-- [ ] Clients send inputs only (no host special case)
-- [ ] Server broadcasts snapshots 15–30 Hz
-- [ ] Map deltas (brick broken) via events, not full map every frame
-- [ ] Port collision / fire / power-up rules fully server-side
-- [ ] Optional client prediction + reconcile for local tank
-- [ ] Share simulation code (extract pure JS usable from Node)
+- [x] Run `fixedUpdate` **only on server** (per-room instance)
+- [x] Clients send inputs only (no host special case)
+- [x] Server broadcasts snapshots ~20 Hz (`SNAPSHOT_EVERY = 3` at 60 Hz tick)
+- [ ] Map deltas (brick broken) via events, not full map every frame — *deferred; full map is small (16×16) and sent in snapshot*
+- [x] Port collision / fire / power-up rules fully server-side
+- [ ] Optional client prediction + reconcile for local tank — *deferred (grid tanks, 20 Hz deemed smooth enough per plan)*
+- [x] Share simulation code (extract pure JS usable from Node)
 
 **Rough snapshot fields**
 
@@ -264,4 +264,6 @@ Goals:
 
 ## Next action
 
-Start **Phase 3**: run `fixedUpdate` on the server per room (instance-based game state), drop host-authoritative relay, all clients become thin input+render clients.
+Phase 3 is complete — the server simulates each room authoritatively and all clients are thin
+input + render surfaces. Next: **Phase 4** (online UX polish — disconnect handling, reconnect
+window, nickname/color pick) and **Phase 5** (deploy to Fly.io + Cloudflare Pages).

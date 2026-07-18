@@ -1,7 +1,8 @@
 /**
- * Tank Battle multiplayer server (Phase 2)
- * - Static file host for client/
- * - WebSocket lobby + host-authoritative state relay
+ * Tank Battle multiplayer server (Phase 3)
+ * - Static client/
+ * - WebSocket lobby
+ * - Server-authoritative simulation per room
  */
 
 import http from 'node:http';
@@ -41,16 +42,23 @@ function sendFile(res, filePath) {
   });
 }
 
+const rooms = new RoomManager();
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host}`);
   let pathname = decodeURIComponent(url.pathname);
   if (pathname === '/') pathname = '/index.html';
   if (pathname === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, rooms: rooms.rooms.size }));
+    res.end(
+      JSON.stringify({
+        ok: true,
+        rooms: rooms.rooms.size,
+        authority: 'server',
+      })
+    );
     return;
   }
-  // prevent path escape
   const safe = path.normalize(pathname).replace(/^(\.\.[/\\])+/, '');
   const filePath = path.join(CLIENT_DIR, safe);
   if (!filePath.startsWith(CLIENT_DIR)) {
@@ -62,7 +70,6 @@ const server = http.createServer((req, res) => {
 });
 
 const wss = new WebSocketServer({ server });
-const rooms = new RoomManager();
 
 setInterval(() => rooms.sweep(), 60_000);
 
@@ -76,7 +83,7 @@ wss.on('connection', (ws) => {
   ws.clientId = clientId;
   ws.clientName = 'Player';
 
-  send(ws, { type: MSG.WELCOME, clientId });
+  send(ws, { type: MSG.WELCOME, clientId, authority: 'server' });
 
   ws.on('message', (data) => {
     const msg = parseMsg(String(data));
@@ -125,13 +132,9 @@ wss.on('connection', (ws) => {
         send(ws, { type: MSG.ERROR, message: '只有房主可以开始' });
         return;
       }
-      // Host may start with ≥1 player; optional require all ready when ≥2
-      if (room.members.size >= 2 && !room.allReady()) {
-        // allow host force-start anyway if force flag
-        if (!msg.force) {
-          send(ws, { type: MSG.ERROR, message: '还有玩家未准备（可强制开始）' });
-          return;
-        }
+      if (room.members.size >= 2 && !room.allReady() && !msg.force) {
+        send(ws, { type: MSG.ERROR, message: '还有玩家未准备（可强制开始）' });
+        return;
       }
       const res = rooms.start(room);
       if (!res.ok) send(ws, { type: MSG.ERROR, message: res.error });
@@ -140,52 +143,22 @@ wss.on('connection', (ws) => {
 
     if (msg.type === MSG.INPUT) {
       const room = rooms.getRoomForClient(clientId);
-      if (!room || room.phase !== 'playing') return;
+      if (!room || room.phase !== 'playing' || !room.match) return;
       const member = room.members.get(clientId);
-      if (!member) return;
+      if (!member?.playerId) return;
       room.touch();
-      // Relay guest inputs to host only
-      room.send(room.hostClientId, {
-        type: MSG.PEER_INPUT,
-        from: clientId,
-        playerId: member.playerId,
-        input: {
-          up: !!msg.up,
-          down: !!msg.down,
-          left: !!msg.left,
-          right: !!msg.right,
-          fire: !!msg.fire,
-        },
-        seq: msg.seq || 0,
+      room.match.setInput(member.playerId, {
+        up: !!msg.up,
+        down: !!msg.down,
+        left: !!msg.left,
+        right: !!msg.right,
+        fire: !!msg.fire,
       });
       return;
     }
 
+    // Phase 3: ignore client STATE (server is authority)
     if (msg.type === MSG.STATE) {
-      const room = rooms.getRoomForClient(clientId);
-      if (!room || room.phase !== 'playing') return;
-      if (!room.isHost(clientId)) return;
-      room.touch();
-      // Relay host snapshot to non-hosts
-      room.broadcast(
-        {
-          type: MSG.STATE_SYNC,
-          snapshot: msg.snapshot,
-        },
-        clientId
-      );
-
-      if (msg.snapshot?.state === 'gameover') {
-        room.phase = 'ended';
-        room.broadcast({
-          type: MSG.ENDED,
-          reason: 'gameover',
-          score: msg.snapshot.score,
-          level: msg.snapshot.level,
-          enemiesKilled: msg.snapshot.enemiesKilled,
-          mapSeed: room.mapSeed,
-        });
-      }
       return;
     }
 
@@ -202,6 +175,6 @@ wss.on('connection', (ws) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`Tank multiplayer server http://localhost:${PORT}`);
+  console.log(`Tank multiplayer server (authoritative) http://localhost:${PORT}`);
   console.log(`WebSocket ws://localhost:${PORT}`);
 });
