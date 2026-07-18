@@ -50,8 +50,24 @@ export class NetClient {
     this._inputSeq = 0;
   }
 
-  /** Default URL: same host, ws(s) scheme */
+  /**
+   * Resolve the WebSocket URL.
+   * Order of precedence:
+   *   1. `?server=wss://host` query param (lets a static CF Pages client reach Render)
+   *   2. `window.TANK_SERVER_URL` (set via a tiny inline script if needed)
+   *   3. same-origin host (when served by the Node server itself, e.g. on Render)
+   * @returns {string}
+   */
   static defaultUrl() {
+    try {
+      const q = new URLSearchParams(location.search).get('server');
+      if (q) return q;
+    } catch {
+      /* ignore */
+    }
+    if (typeof window !== 'undefined' && window.TANK_SERVER_URL) {
+      return window.TANK_SERVER_URL;
+    }
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${location.host}`;
   }

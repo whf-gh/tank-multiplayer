@@ -232,7 +232,7 @@ Goals:
 
 ---
 
-## Phase 5 — Deploy (free hosting) — Pending
+## Phase 5 — Deploy (free hosting) — In progress
 
 | Role | Service | Notes |
 |------|---------|--------|
@@ -244,15 +244,41 @@ Goals:
 
 **Suggested combo:** client on Cloudflare Pages, server on Render (`wss://…`).
 
-**Render notes (server)**
-- New **Web Service** from the Git repo; Runtime = Node.
-- Build command: `npm install` (no build step — server is plain ES modules).
-- Start command: `node server/src/index.js` (reads `PORT` from env, already supported).
-- Add a health check on `GET /health` (already implemented) so Render's checker keeps the
-  instance warm-ish; free tier still sleeps after ~15 min idle → the client "waking server"
-  notice (Phase 4) covers the cold start.
-- The server serves `client/` statically, so a single Render service is enough for both the
-  game and the WebSocket; point the client `NetClient.defaultUrl()` at the Render URL.
+### Option A — Single Render Web Service (simplest, recommended)
+
+The Node server already serves `client/` and the WebSocket from one port, so one service
+does both. `render.yaml` (committed) defines it as a Blueprint.
+
+1. Push this repo to GitHub.
+2. Render → New → **Blueprint** → connect the repo → it picks up `render.yaml`.
+   - Or New → **Web Service** → connect repo, then set:
+     - Runtime: **Node**
+     - Build Command: `npm install`
+     - Start Command: `npm start`  (runs `node server/src/index.js`, reads `$PORT`)
+     - Health Check Path: `/health`
+     - Plan: **Free** (instance sleeps after idle; cold start covered by Phase 4 notice)
+3. Open the Render URL — play. `NetClient.defaultUrl()` uses same-origin, so no config.
+
+### Option B — Client on Cloudflare Pages + server on Render
+
+Same Render service as Option A for the server. For the static client on Pages:
+
+1. Cloudflare Pages → Create → connect repo → build:
+   - Framework: **None**
+   - Build command: *(none)*
+   - Build output directory: `client`
+2. After deploy, share the Pages URL **with the server param** so the static client reaches
+   Render's WebSocket:
+   `https://<pages-url>/?server=wss://<render-service>.onrender.com`
+   (`NetClient.defaultUrl()` honors `?server=` first, then same-origin.) You can also bake
+   `window.TANK_SERVER_URL = 'wss://<render-service>.onrender.com'` into the page.
+
+Either way, both hosts are free. Render's free tier cold-starts after idle — the client's
+"正在唤醒服务器…" notice (Phase 4) covers it.
+
+**Files added for deploy**
+- `render.yaml` — Render Blueprint (Web Service).
+- `client/js/net.js` — `defaultUrl()` now honors `?server=` / `window.TANK_SERVER_URL`.
 
 ---
 

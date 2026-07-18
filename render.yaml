@@ -1,0 +1,29 @@
+# Render Blueprint — Tank Battle multiplayer server
+# One Web Service runs the Node WebSocket server AND serves the static client.
+#
+# Deploy:
+#   1. Push this repo to GitHub.
+#   2. In Render: New -> Blueprint -> connect the repo -> use this file.
+#   3. Or New -> Web Service -> connect repo, then set:
+#        Runtime: Node
+#        Build Command: npm install
+#        Start Command: npm start   (runs node server/src/index.js, reads $PORT)
+#        Health Check Path: /health
+#
+# Free tier spins the service down after ~15 min idle; the client's "waking server"
+# notice (Phase 4) covers the cold start.
+
+services:
+  - type: web
+    name: tank-multiplayer
+    runtime: node
+    plan: free
+    branch: master
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: 10000
+      - key: NODE_ENV
+        value: production
